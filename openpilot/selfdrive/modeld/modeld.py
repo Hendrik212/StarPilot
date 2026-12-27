@@ -48,6 +48,7 @@ from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.starpilot.lateral.adjacent_lane_evidence import LaneEvidence
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
+from openpilot.starpilot.lateral.crafter_live_tune import create_model_lookahead
 from openpilot.starpilot.lateral.auto_lane_change import (
   ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
@@ -592,6 +593,7 @@ def main(demo=False):
   lane_status_session = uuid.uuid4().hex
   lane_status_sequence = 0
   loop_timing = ModelLoopTiming(cloudlog.event)
+  crafter_lookahead = create_model_lookahead(CP, DT_MDL)
   catalog_timing = CatalogInferenceTiming()
 
   while True:
@@ -642,6 +644,8 @@ def main(demo=False):
     volkswagen_tau = volkswagen_smoothing(CP, receipt_owner.load)
     steering_smoothing = subaru_tau + volkswagen_tau + kona_tau + bolt_tau + preap_tau
     lat_delay = sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS + steering_smoothing
+    if crafter_lookahead is not None:
+      lat_delay += crafter_lookahead.update(v_ego)
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
