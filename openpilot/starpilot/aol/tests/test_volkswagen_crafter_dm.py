@@ -1,5 +1,7 @@
 """Crafter: driver monitoring's terminal alert ends AOL until cruise MAIN is cycled."""
+from contextlib import ExitStack
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -7,8 +9,14 @@ from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.volkswagen.interface import CarInterface
 from opendbc.car.volkswagen.values import CAR
 from openpilot.cereal import log, messaging
+from openpilot.common.params import Params
+from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.selfdrive.car import card as card_module
+from openpilot.selfdrive.selfdrived.events import EventName
 from openpilot.starpilot.aol import dm as dm_module
 from openpilot.starpilot.aol.intent import AolSettings
+from openpilot.starpilot.aol.tests.stock_lateral_test_helpers import authority_case
+from openpilot.starpilot.aol.tests.test_ioniq_availability import car_state
 from openpilot.starpilot.car.volkswagen.aol import DmLatchedCardIntent, create_intent
 
 AlertLevel = log.DriverMonitoringState.AlertLevel
@@ -125,3 +133,52 @@ def test_selfdrived_does_not_retain_lateral_through_the_alert(monkeypatch, candi
   assert sd.aol_dm_lateral_inhibit != retained
   dm_module.observe_owner(sd, SimpleNamespace(producerSessionId='card', allowedLatch=False), intent)
   assert not sd.aol_dm_lateral_inhibit
+
+
+def test_real_selfdrived_controls_and_card_end_lateral_until_main_cycle():
+  with ExitStack() as cleanup:
+    cleanup.enter_context(OpenpilotPrefix())
+    cleanup.enter_context(mock.patch.dict('os.environ', {'SIMULATION': '0', 'AOL_REPLAY_RUNTIME': '1'}))
+    Params().put_bool('AlwaysOnLateral', True, block=True)
+    cp = params()
+    card_cp = structs.CarParams(**cp.to_dict())
+    case = authority_case()
+    cleanup.callback(case.doCleanups)
+    sd, _, drive = case._authority_callers(False, cp=cp, genuine_events=True)
+    card = card_module.Car(CI=CarInterface(card_cp), RI=CarInterface.RadarInterface(card_cp))
+    assert card.CP.to_dict() == sd.CP.to_dict()
+    assert isinstance(card.aol_card_intent, DmLatchedCardIntent) and card.dm_latch_sm is not None
+    dm = {'now': monitoring()}
+    original = sd.update_events
+
+    def dm_events(state):
+      sd.sm.data['driverMonitoringState'] = dm['now'].as_reader()
+      return original(state)
+
+    cleanup.enter_context(mock.patch.object(sd, 'update_events', side_effect=dm_events))
+    owner, tick = card.aol_card_intent, 0
+
+    def step(level='none', main=True):
+      nonlocal tick
+      dm['now'] = monitoring(level)
+      latched = owner.allowed_latch
+      state = car_state()
+      axis, _, command = drive(tick, observed_state=state, latched=latched, allowed=latched, native_request_long=False)
+      assert EventName.controlsMismatch not in sd.events.names and not sd.aol_authority_lost
+      state.cruiseState.available = main  # the harness always drives with MAIN on
+      owner.observe_driver_monitoring(dm['now'])
+      owner.update(state, now_ns=10_000_000_000 + tick * 10_000_000)
+      tick += 1
+      return axis.lateralActive, command.latActive
+
+    step()
+    step()
+    assert step('two') == (True, True)
+    assert step('three') == (False, False)  # withdrawn in the same cycle, before card reports it
+    assert not owner.allowed_latch
+    for _ in range(5):
+      assert step() == (False, False)
+    step(main=False)
+    step()
+    assert owner.allowed_latch
+    assert step() == (True, True)
