@@ -121,7 +121,7 @@ class PowerSettingsTests(unittest.TestCase):
       monitor = PowerMonitoring()
       monitor.car_battery_capacity_uWh = 20e6
       monitor.car_voltage_mV = 12000
-      self.assertFalse(monitor.should_shutdown(False, True, 0.0, True))  # stock 30 h
+      self.assertFalse(monitor.should_shutdown(False, True, 0.0, True))  # van default: no timeout
       self.path.write_bytes(encode(PowerPolicy(True, 1, 125)))
       now[0] += 1.0
       self.assertTrue(monitor.should_shutdown(False, True, 0.0, True))
@@ -152,35 +152,34 @@ class PowerSettingsTests(unittest.TestCase):
       self.assertEqual(reader.call_count, 2)
       self.assertEqual(monitor._saved_power_policy.delay_hours, 1)
 
-  def test_stock_shutdown_boundaries_and_custom_voltage_are_isolated(self):
-    now = [108000.0]  # exactly the stock 30-hour limit
+  def test_van_default_boundaries_and_custom_voltage_are_isolated(self):
+    now = [30 * 24 * 3600.0]
     with patch("openpilot.system.hardware.power_monitoring.Params", return_value=self.params), \
          patch("openpilot.system.hardware.power_monitoring.time.monotonic", side_effect=lambda: now[0]):
       monitor = PowerMonitoring()
-      monitor.car_battery_capacity_uWh = 20e6
-      monitor.car_voltage_mV = 11800
-      self.assertFalse(monitor.should_shutdown(False, True, 0.0, True))  # strict > time, strict < voltage
-      now[0] += 1.0
-      self.assertTrue(monitor.should_shutdown(False, True, 0.0, True))
-      self.assertFalse(monitor.should_shutdown(True, True, 0.0, True))
-      self.assertFalse(monitor.should_shutdown(False, False, 0.0, True))
-      self.params.put_bool("DisablePowerDown", True, block=True)
-      self.assertFalse(monitor.should_shutdown(False, True, 0.0, True))
-      self.params.put_bool("DisablePowerDown", False, block=True)
-      now[0] = 301.0
+
+      def sustained(ignition=False, in_car=True):
+        monitor.low_voltage_start_time = None
+        monitor.should_shutdown(ignition, in_car, 0.0, True)
+        now[0] += 30.0
+        return monitor.should_shutdown(ignition, in_car, 0.0, True)
+
+      # Neither a month parked nor an exhausted capacity estimate stops the van's device.
       monitor.car_battery_capacity_uWh = 0
-      self.assertTrue(monitor.should_shutdown(False, True, 0.0, True))
-      now[0] = 300.0
-      self.assertFalse(monitor.should_shutdown(False, True, 0.0, True))
-      monitor.car_battery_capacity_uWh = 20e6
-      monitor.car_voltage_mV = 11799
-      now[0] = 301.0
-      self.assertTrue(monitor.should_shutdown(False, True, 0.0, True))
+      monitor.car_voltage_mV = 11600
+      self.assertFalse(sustained())
+      monitor.car_voltage_mV = 11599
+      self.assertTrue(sustained())
+      self.assertFalse(sustained(ignition=True))
+      self.assertFalse(sustained(in_car=False))
+      self.params.put_bool("DisablePowerDown", True, block=True)
+      self.assertFalse(sustained())
+      self.params.put_bool("DisablePowerDown", False, block=True)
       monitor.car_voltage_mV = 12000
-      self.assertFalse(monitor.should_shutdown(False, True, 0.0, True))
+      self.assertFalse(sustained())
+      now[0] = 3000.0
       self.path.write_bytes(encode(PowerPolicy(True, 30, 125)))
-      now[0] += 1.0
-      self.assertTrue(monitor.should_shutdown(False, True, 0.0, True))
+      self.assertTrue(sustained())
       self.params.put_bool("ForcePowerDown", True, block=True)
       self.assertTrue(monitor.should_shutdown(True, False, 0.0, True))
 

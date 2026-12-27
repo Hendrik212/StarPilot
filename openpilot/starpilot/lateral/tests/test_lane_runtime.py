@@ -1039,7 +1039,7 @@ class LaneRuntimeTests(unittest.TestCase):
       params.put('LaneCenteringE2EAuthority', 0.5, block=True)
       settings = read_settings(params)
       self.assertEqual((settings.enabled, settings.offset_m, settings.e2e_authority), (True, -0.2, 0.5))
-      for key, values in (('LaneCenterOffset', (b'bad', b'nan', b'inf', b'0.31')),
+      for key, values in (('LaneCenterOffset', (b'bad', b'nan', b'inf', b'0.51')),
                           ('LaneCenteringE2EAuthority', (b'', b'1.01', b'-0.1')),
                           ('LaneCenteringPauseOnSignal', (b'false', b'2'))):
         path = Path(params.get_param_path(key))

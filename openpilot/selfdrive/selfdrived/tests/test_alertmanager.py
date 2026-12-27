@@ -78,7 +78,7 @@ class TestAlertManager(OpenpilotTestCase):
     SelfdriveD._append_aol_steer_limit_alert(cast(SelfdriveD, sd), state, alerts)
     assert not sd.state_machine.current_alert_types
     assert len(alerts) == 1 and alerts[0].alert_type == alert_type
-    assert alerts[0].audible_alert == log.SelfdriveState.AudibleAlert.promptRepeat
+    assert alerts[0].audible_alert == log.SelfdriveState.AudibleAlert.none  # silenced on the van
     expected = EVENTS[event][ET.WARNING]
     assert isinstance(expected, Alert)
     assert alerts[0].visual_alert == expected.visual_alert

@@ -131,20 +131,20 @@ class TestPowerMonitoring(OpenpilotTestCase):
 
   def test_low_voltage_must_be_sustained(self):
     start_time = ssb
-    pm = self._low_voltage(start_time, PARKED_VOLTAGE_CUTOFF_MV)
+    pm = self._low_voltage(start_time, PARKED_VOLTAGE_CUTOFF_MV - 1)
     assert not pm.should_shutdown(False, True, start_time, True)
     set_mock_time(ssb + VOLTAGE_SHUTDOWN_SUSTAINED_TIME_S - 5)
     assert not pm.should_shutdown(False, True, start_time, True)
     pm.car_voltage_mV = GOOD_VOLTAGE
     assert not pm.should_shutdown(False, True, start_time, True)
-    pm.car_voltage_mV = PARKED_VOLTAGE_CUTOFF_MV
+    pm.car_voltage_mV = PARKED_VOLTAGE_CUTOFF_MV - 1
     assert not pm.should_shutdown(False, True, start_time, True)
     set_mock_time(ssb + VOLTAGE_SHUTDOWN_SUSTAINED_TIME_S)
     assert pm.should_shutdown(False, True, start_time, True)
 
   def test_voltage_above_cutoff_stays_on(self):
     start_time = ssb
-    pm = self._low_voltage(start_time, PARKED_VOLTAGE_CUTOFF_MV + 50)
+    pm = self._low_voltage(start_time, PARKED_VOLTAGE_CUTOFF_MV)
     assert not pm.should_shutdown(False, True, start_time, True)
     set_mock_time(ssb + 3600)
     assert not pm.should_shutdown(False, True, start_time, True)

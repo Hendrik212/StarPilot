@@ -127,7 +127,7 @@ class PowerMonitoring:
     # Stay on while parked: no timeout and no battery-capacity estimate, unless the
     # driver opts in to the parked-power settings. Debounced so a short dip is ignored.
     voltage_cutoff = policy.cutoff_tenths * 100 if policy.enabled else PARKED_VOLTAGE_CUTOFF_MV
-    if self.car_voltage_mV <= voltage_cutoff and offroad_time > VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S:
+    if self.car_voltage_mV < voltage_cutoff and offroad_time > VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S:
       if self.low_voltage_start_time is None:
         self.low_voltage_start_time = now
       should_shutdown = now - self.low_voltage_start_time >= VOLTAGE_SHUTDOWN_SUSTAINED_TIME_S

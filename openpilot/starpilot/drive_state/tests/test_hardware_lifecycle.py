@@ -117,11 +117,14 @@ def test_real_shutdown_cutoff_and_timeout_remain_effective_with_physical_clock(m
   monkeypatch.setattr(monitor, 'params', NS(get_bool=lambda key: False), raising=False)
   monitor.car_battery_capacity_uWh = 100000
   monitor.car_voltage_mV = 11000
+  monitor.low_voltage_start_time = 900  # already past the debounce
   with patch('openpilot.system.hardware.power_monitoring.time.monotonic', return_value=1000):
     assert monitor.should_shutdown(False, True, 100, True)
     assert not monitor.should_shutdown(True, True, 100, True)
     assert not monitor.should_shutdown(False, True, None, True)
     monitor.car_voltage_mV = 13000
+    assert not monitor.should_shutdown(False, True, -200000, True)  # no parked timeout on the van
+    monkeypatch.setattr(monitor, '_power_policy', lambda now: PowerPolicy(True), raising=False)
     assert monitor.should_shutdown(False, True, -200000, True)
 
 
