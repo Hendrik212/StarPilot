@@ -4,6 +4,7 @@ from opendbc.car.volkswagen.long_aol import qualified as long_qualified, WORDS a
 from opendbc.car.volkswagen.meb_modes import qualified as meb_qualified, profile_word as meb_word, base_word as meb_base_word, AOL_WORDS as MEB_WORDS
 from opendbc.car.volkswagen.pq_aol import qualified as pq_qualified, WORDS as PQ_WORDS
 from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, ButtonType
+from openpilot.starpilot.aol.dm import dm_demands_disengagement, dm_ends_lateral
 from openpilot.starpilot.aol.policy import AolVehiclePolicy
 
 
@@ -385,8 +386,45 @@ class VolkswagenStockCardIntent(AolCardIntent):
     self.startup_deferred = False
 
 
+class DmLatchedCardIntent(VolkswagenStockCardIntent):
+  """Driver monitoring's terminal alert ends AOL until the driver cycles cruise MAIN.
+
+  Only a MAIN OFF seen after monitoring stopped demanding the disengagement
+  counts, so cycling MAIN during a lockout does not re-arm.
+  """
+
+  def __init__(self, cp, settings):
+    super().__init__(cp, settings)
+    self.dm_demand = False
+    self.dm_rearm_required = False
+
+  def observe_driver_monitoring(self, dm):
+    self.dm_demand = dm_demands_disengagement(dm)
+
+  def update(self, CS, **kwargs):
+    armed = self.allowed_latch
+    super().update(CS, **kwargs)
+    if self.dm_demand:
+      self.dm_rearm_required |= armed or self.allowed_latch or bool(kwargs.get('standard_enabled'))
+    elif CS.canValid and not CS.canTimeout and not CS.cruiseState.available:
+      self.dm_rearm_required = False
+    if self.dm_rearm_required:
+      self._withdraw_for_dm()
+
+  def _withdraw_for_dm(self):
+    self._record_latch_clear('driver_monitoring')
+    self.allowed_latch = False
+    self.main_startup_pending = False
+    self.main_rearm_ns = 0
+    self._withdraw_full_engagement()
+
+  def _arm_from_full_engagement(self, CS, *, source_ns):
+    if not self.dm_rearm_required:
+      super()._arm_from_full_engagement(CS, source_ns=source_ns)
+
+
 def create_intent(cp, settings):
-  return VolkswagenStockCardIntent(cp, settings)
+  return (DmLatchedCardIntent if dm_ends_lateral(cp) else VolkswagenStockCardIntent)(cp, settings)
 
 
 def _eps_physical_state(cp, state):

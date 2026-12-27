@@ -1,3 +1,13 @@
+def dm_ends_lateral(cp) -> bool:
+  """Cars whose driver-monitoring terminal alert or lockout ends lateral until cruise MAIN is cycled."""
+  return cp.carFingerprint == 'VOLKSWAGEN_CRAFTER_MK2'
+
+
+def dm_demands_disengagement(dm) -> bool:
+  from openpilot.cereal import log
+  return bool(dm.alertLevel == log.DriverMonitoringState.AlertLevel.three or dm.lockout or dm.alwaysOnLockout)
+
+
 def armed_lateral_current(cp, cs, intent, native, *, source_ns, now_ns, axis_session_id) -> bool:
   """Retain only a current deliberately armed native-permitted lateral owner."""
   from opendbc.car.structs import car
@@ -33,7 +43,7 @@ def lateral_event_context(self, CS, intent, native, now_ns, ordinary_lag):
   dm = self.sm['driverMonitoringState']
   needs_exception = bool(dm.alertLevel == log.DriverMonitoringState.AlertLevel.three or
     dm.lockout or dm.alwaysOnLockout or EventName.tooDistracted in self.events.names)
-  retained_dm_lateral = bool(needs_exception and intent is not None and
+  retained_dm_lateral = bool(needs_exception and not dm_ends_lateral(self.CP) and intent is not None and
     getattr(self, 'aol_dm_retained_owner', None) == (intent.producerSessionId, self.aol_session_id) and
     self.sm.all_checks(['driverMonitoringState']) and
     armed_lateral_current(self.CP, CS, intent, native, source_ns=self.aol_car_state_log_ns,
@@ -55,7 +65,8 @@ def observe_owner(self, intent, previous_intent):
   if (self.sm['driverMonitoringState'].alertLevel == AlertLevel.three or
       self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout):
     self.aol_availability_long_inhibit = True
-    self.aol_dm_lateral_inhibit = False
+    # Held until card reports the withdrawn latch, so a short alert cannot be missed.
+    self.aol_dm_lateral_inhibit = dm_ends_lateral(self.CP)
   elif intent is not None and not intent.allowedLatch:
     self.aol_dm_lateral_inhibit = False
 

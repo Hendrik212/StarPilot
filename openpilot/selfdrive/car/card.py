@@ -526,6 +526,10 @@ class Car(VehicleKeepalive):
     self.vw_lead_radar = (messaging.SubMaster(['radarState'])
                           if getattr(self.CI.CC, 'lead_icon', None) is not None else None)
 
+    # Also separate: monitoring loss is judged by selfdrived, not by Card's health checks.
+    self.dm_latch_sm = (messaging.SubMaster(['driverMonitoringState'])
+                        if hasattr(self.aol_card_intent, 'observe_driver_monitoring') else None)
+
     if not self.ioniq6_previous_cp_saved:
       self.save_previous_car_params()
 
@@ -860,6 +864,10 @@ class Car(VehicleKeepalive):
                           now_ns=now_ns, producer=self.slc_producer_session)
       if hasattr(self.aol_card_intent, 'observe_vehicle_state'):
         self.aol_card_intent.observe_vehicle_state(self.CI.CS)
+      if getattr(self, 'dm_latch_sm', None) is not None:
+        self.dm_latch_sm.update(0)
+        if self.dm_latch_sm.updated['driverMonitoringState']:
+          self.aol_card_intent.observe_driver_monitoring(self.dm_latch_sm['driverMonitoringState'])
       consumed_buttons = claim_remapped_lkas(self.params, self.aol_settings, CS)
       self.aol_card_intent.update(CS, consumed_buttons=consumed_buttons, fault_active=fault_active, now_ns=now_ns, native_rejection_ns=rejection_ns,
                                   standard_enabled=(host_enabled if getattr(self.aol_card_intent, 'observe_stock_engagement', False)
