@@ -78,6 +78,7 @@ from openpilot.starpilot.ui.network_panel import NetworkPanelBridge
 from openpilot.starpilot.ui.slc_action_dispatch import SlcActionDispatcher
 from openpilot.starpilot.ui.onroad_state import AlertSize, BorderSignals, OnroadRequest, OnroadState, SlcUiRequest, is_personality_notice
 from openpilot.starpilot.ui.onroad_favorites import OnroadFavorites
+from openpilot.starpilot.ui.onroad_lane_panel import OnroadLanePanel
 from openpilot.starpilot.ui.onroad_dm import DriverMonitorLayer
 from openpilot.starpilot.favorites.owner import FavoritesOwner
 from openpilot.starpilot.controllers.cruise_action import CruiseActionPublisher, ui_authority as cruise_action_authority
@@ -156,6 +157,9 @@ def visual_border_state(state: OnroadState, signals: Signals) -> OnroadState:
 
 
 class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
+  lane_panel: OnroadLanePanel | None = None
+  _lane_panel_claimed = False
+
   """Own native shell resources and one request/router boundary per app."""
   uniden = None
   detector_feed = None
@@ -323,6 +327,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     if profile == Profile.LARGE:
       self.favorites.prepare()
       self.view.onroad.quick_select_layer = lambda _content, _state: self.favorites.render(time.monotonic())
+    if profile == Profile.LARGE:
+      self.lane_panel = lane_panel = OnroadLanePanel(self.fonts, lambda: self.feature_snapshot("lane", favorite=True).rows, self._lane_panel_request)
+      self.view.onroad.lane_panel_layer = lambda: lane_panel.render(time.monotonic())
     self._favorite_snapshot = None
     self._favorite_data = None
     self._favorite_read_at = None
@@ -655,6 +662,18 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       self._favorite_include_options = include_options
       self._favorite_read_at = now
     self.favorites.update(state, self._favorite_data, now)
+
+  def _update_lane_panel(self, state) -> None:
+    if self.lane_panel is not None:
+      self.lane_panel.update(state, ui_state.sm, ui_state.CP, ui_state.started_frame, time.monotonic_ns())
+
+  def _cancel_lane_panel(self) -> None:
+    self._lane_panel_claimed = False
+    if self.lane_panel is not None:
+      self.lane_panel.cancel()
+
+  def _lane_panel_request(self, request: FeatureSettingsRequest) -> bool:
+    return self._favorite_authority() and self.feature_request(request)
 
   def _favorite_request(self, request) -> bool:
     if not self._favorite_authority():
@@ -1409,11 +1428,13 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self._rendered_settings_pipeline = (bool(ui_state.started), ui_state.started_frame) if mode == ShellMode.SETTINGS else None
     if mode == ShellMode.ONROAD:
       self._update_favorites(snapshot.onroad, time.monotonic())
+      self._update_lane_panel(snapshot.onroad)
       self._poll_wheel(time.monotonic_ns())
       if self.profile == Profile.LARGE and self.favorites.is_open:
         snapshot = replace(snapshot, onroad=self.favorites.present(snapshot.onroad))
     else:
       self.favorites.cancel()
+      self._cancel_lane_panel()
     if mode != ShellMode.ONROAD or not snapshot.onroad.camera_available:
       self.pip_warning.close()
       self._pip_signals_cache = None
@@ -1678,10 +1699,16 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self._favorite_claimed = False
     self._navigation_claimed = False
     self._onroad_claimed = False
+    self._lane_panel_claimed = False
     if mode == ShellMode.ONROAD:
       self._update_favorites(snapshot.onroad, now)
       if self.favorites.is_open or self.favorites.claims_corner(x, y):
         self._favorite_claimed = self.favorites.press(x, y, now)
+        self.input.cancel()
+        return
+      self._update_lane_panel(snapshot.onroad)
+      if self.lane_panel is not None and self.lane_panel.press(x, y, now):
+        self._lane_panel_claimed = True
         self.input.cancel()
         return
     self.input.press(x, y, now, self._input_snapshot(mode))
@@ -1703,6 +1730,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       if snapshot := self._settings_gesture_snapshot():
         self.input.move(x, y, timestamp, snapshot)
       return
+    if self._lane_panel_claimed and self.lane_panel is not None:
+      self.lane_panel.move(x, y)
+      return
     if getattr(self, "_navigation_claimed", False):
       self.view.onroad.navigation.move(x, y, self.snapshot(mode).onroad)
       return
@@ -1722,6 +1752,11 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       if snapshot is not None:
         self.input.release(x, y, timestamp, snapshot)
       return self._request_emitted
+    if self._lane_panel_claimed and self.lane_panel is not None:
+      self._lane_panel_claimed = False
+      self._update_lane_panel(self.snapshot(mode).onroad)
+      self.lane_panel.release(x, y, time.monotonic())
+      return True
     if getattr(self, "_navigation_claimed", False):
       self._navigation_claimed = False
       self.view.onroad.navigation.release(x, y, self.snapshot(mode).onroad)
@@ -1748,6 +1783,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self._lane_change_request_epoch = getattr(self, "_lane_change_request_epoch", 0) + 1
     self.input.cancel()
     self.favorites.cancel()
+    self._cancel_lane_panel()
     self.view.onroad.navigation.cancel()
     self._navigation_claimed = False
     self._favorite_claimed = False
