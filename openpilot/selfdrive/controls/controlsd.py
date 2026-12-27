@@ -58,6 +58,7 @@ from openpilot.starpilot.aol.runtime import (
 from openpilot.starpilot.aol.transition_diagnostic import TransitionDiagnostic
 from openpilot.starpilot.aol.vehicle import policy_for as axis_policy_for, ordinary_axis_request_allowed, allow_lateral_onset
 from openpilot.starpilot.lateral.lane_centering import (
+  lateral_scale,
   LaneCenteringController,
   LaneCenteringInput,
   LaneCenteringRequest,
@@ -265,6 +266,7 @@ class Controls:
       body=interface_dimensions(self.CI, self.CP) if predict_lane_clearance else None,
       body_required=predict_lane_clearance,
       damp_centered_highway=camry_highway_damping or _ioniq6_highway_damping(self.CP, self.lateral_controller_selection.mode),
+      scale=lateral_scale(self.CP),
     )
     self.highway_correction_gain = HighwayCorrectionGain()
     self.highway_smoothing_supported = lateral_supported(self.CP)

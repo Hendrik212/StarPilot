@@ -8,7 +8,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.common.params import UnknownKeyName
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.lateral.lane_centering import (
-  ControlMode, LaneCenteringRequest, LaneCenteringSettings, MAX_MIN_SPEED, MIN_SPEED, STRENGTH_BASELINE, STRENGTH_MAX,
+  ControlMode, LaneCenteringRequest, LaneCenteringSettings, MAX_MIN_SPEED, MAX_OFFSET, MIN_SPEED, STRENGTH_BASELINE, STRENGTH_MAX,
 )
 from openpilot.starpilot.feature_capabilities import lateral_supported
 
@@ -37,7 +37,7 @@ def read_settings(params) -> LaneCenteringSettings:
       strength = STRENGTH_BASELINE
     if not math.isfinite(strength) or not 0.5 <= strength <= STRENGTH_MAX:
       raise ValueError('Invalid lane strength')
-    if not math.isfinite(offset) or not -0.3 <= offset <= 0.3 or not math.isfinite(authority) or not 0 <= authority <= 1:
+    if not math.isfinite(offset) or not -MAX_OFFSET <= offset <= MAX_OFFSET or not math.isfinite(authority) or not 0 <= authority <= 1:
       raise ValueError('Invalid lane tuning')
     minimum = 0.0
     if boolean('LaneCenteringMinSpeedEnabled', b'0'):

@@ -2,7 +2,7 @@
 
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY, MASTER_KEY as CURVE_MASTER_KEY, NO_LEAD_KEY as CURVE_NO_LEAD_KEY
-from openpilot.starpilot.lateral.lane_centering import MAX_MIN_SPEED, MIN_SPEED, STRENGTH_MAX
+from openpilot.starpilot.lateral.lane_centering import MAX_MIN_SPEED, MAX_OFFSET, MIN_SPEED, STRENGTH_MAX
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY, MAX_SURPLUS_MPH
 from openpilot.starpilot.longitudinal.encouragement import BOOST_KEYS, BOOST_STRENGTH_KEYS, MAX_BOOST_PERCENT, KEY as NUDGE_KEY
 from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_APPROACH_KEY
@@ -51,7 +51,7 @@ FLOAT_SPECS = {
   SURPLUS_KEY: (0, MAX_SURPLUS_MPH, 1, "mph"),
   "ForceStopDistanceOffset": (-20, 20, 1, "ft"),
   "LaneCenteringMinSpeedMps": (MIN_SPEED, MAX_MIN_SPEED, 1.0, "m/s"),
-  "LaneCenterOffset": (-0.3, 0.3, 0.01, "m"),
+  "LaneCenterOffset": (-MAX_OFFSET, MAX_OFFSET, 0.01, "m"),
   "LaneCenteringE2EAuthority": (0.0, 1.0, 0.05, "fraction"),
   "LaneCenteringStrength": (0.5, STRENGTH_MAX, 0.015, "fraction"),
   **{f"{name}{suffix}": (0.5, 3.0, 0.05, "s")

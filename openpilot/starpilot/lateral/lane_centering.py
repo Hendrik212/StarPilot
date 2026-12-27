@@ -4,7 +4,7 @@ The caller owns model freshness, axis authority, and final curvature limiting.
 This module neither reads settings nor sends commands.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections import deque
 from enum import StrEnum
 import math
@@ -30,7 +30,7 @@ MIN_LANE_PROB = 0.6
 MAX_LANE_STD = 0.3
 MIN_LANE_WIDTH = 2.6
 MAX_LANE_WIDTH = 4.8
-MAX_OFFSET = 0.3
+MAX_OFFSET = SingleLineTracker.MAX_OFFSET
 MIN_CENTER_TO_LINE = 1.1
 MAX_CORRECTION = 0.004 * 0.30
 MAX_CORRECTION_JERK = 1.0
@@ -146,6 +146,39 @@ def _at(path: tuple[np.ndarray, np.ndarray], distance: float) -> float | None:
   if not x[0] <= distance <= x[-1]:
     return None
   return float(np.interp(distance, x, y))
+
+
+class _ScaledPath:
+  __slots__ = ('x', 'y', 'yStd')
+
+  def __init__(self, path: Any, scale: float):
+    self.x = np.asarray(path.x, dtype=float)
+    self.y = np.asarray(path.y, dtype=float) * scale
+    self.yStd = getattr(path, 'yStd', None)
+
+
+class LateralScaledModel:
+  """Model view whose lateral positions are in real metres for a camera mounted above car height.
+
+  The model assumes a car-height camera, so a higher mount shrinks every
+  lateral ground distance. Only positions are scaled: distances ahead and all
+  confidence values stay in model units.
+  """
+  __slots__ = ('laneLines', 'laneLineProbs', 'laneLineStds', 'roadEdges', 'roadEdgeStds', 'position', 'meta')
+
+  def __init__(self, model: Any, scale: float):
+    self.laneLines = [_ScaledPath(line, scale) for line in model.laneLines]
+    self.roadEdges = [_ScaledPath(edge, scale) for edge in model.roadEdges]
+    self.position = _ScaledPath(model.position, scale)
+    self.laneLineProbs, self.laneLineStds = tuple(model.laneLineProbs), tuple(model.laneLineStds)
+    self.roadEdgeStds = tuple(model.roadEdgeStds)
+    self.meta = model.meta
+
+
+def lateral_scale(cp: Any) -> float:
+  """Camera-height correction per car; measured on the road, 1.0 for car-height mounts."""
+  # The Crafter's camera sits at 1.85 m: real 3.3-3.7 m lanes read 2.2-2.4 m.
+  return 1.52 if cp.carFingerprint == 'VOLKSWAGEN_CRAFTER_MK2' else 1.0
 
 
 def _single_boundary_target(model: Any, paths, qualified, lookahead: float, offset: float) -> float | None:
@@ -287,7 +320,11 @@ def _damp_centering_reinforcement(correction: float, base: float, speed: float, 
 
 class LaneCenteringController:
   def __init__(self, *, body: BodyDimensions | None = None, body_required: bool = False,
-               damp_centered_highway: bool = False) -> None:
+               damp_centered_highway: bool = False, scale: float = 1.0) -> None:
+    if body is not None and scale != 1.0:
+      raise ValueError('The body clearance guard has no camera-height correction')
+    self._scale = scale
+    self._scaled: tuple[Any, int, LateralScaledModel] | None = None
     self._correction = 0.0
     self._position_trim = 0.0
     self._position_age = 0.0
@@ -348,10 +385,10 @@ class LaneCenteringController:
     x, y = self._tracker.path
     source = self._clearance_observation
     offset = source.settings.offset_m if source is not None else 0.
-    if self._tracker.side is None and self._tracker.width is not None:
-      bound = min(MAX_OFFSET, max(0., self._tracker.width * .5 - MIN_CENTER_TO_LINE))
-      offset = clip_scalar(offset, -bound, bound)
     spacing = self._tracker.width * .5 if self._tracker.side is None and self._tracker.width is not None else self._tracker.spacing
+    if spacing is not None:
+      bound = min(MAX_OFFSET, max(0., spacing - MIN_CENTER_TO_LINE))
+      offset = clip_scalar(offset, -bound, bound)
     budget = max(0., spacing - MIN_CENTER_TO_LINE - abs(offset)) if damp_recovery and spacing is not None else 0.
     return limit_tracking((x, y + offset), base, correction, measured, speed, delay, recovery_budget=budget)
 
@@ -379,10 +416,22 @@ class LaneCenteringController:
     self._remember_command(final)
     return final
 
+  def _in_real_metres(self, observation: LaneCenteringInput) -> LaneCenteringInput:
+    model, sample_id = observation.model, observation.model_sample_id
+    if self._scaled is None or self._scaled[0] is not model or self._scaled[1] != sample_id:
+      try:
+        self._scaled = (model, sample_id, LateralScaledModel(model, self._scale))
+      except (AttributeError, TypeError, ValueError, OverflowError):
+        self._scaled = None
+        return replace(observation, model=None)
+    return replace(observation, model=self._scaled[2])
+
   def update(self, observation: LaneCenteringInput) -> LaneCenteringResult:
     if not isinstance(observation, LaneCenteringInput):
       self.reset()
       return LaneCenteringResult(None, 0.0, 0, "invalid_input")
+    if self._scale != 1.0:
+      observation = self._in_real_metres(observation)
     self._clearance_observation = observation
     base = _finite_number(observation.base_curvature)
     speed = _finite_number(observation.speed_mps)
