@@ -17,6 +17,8 @@ MAX_TIME_OFFROAD_S = 30*3600
 MIN_ON_TIME_S = 3600
 DELAY_SHUTDOWN_TIME_S = 300 # Wait at least DELAY_SHUTDOWN_TIME_S seconds after offroad_time to shutdown.
 VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S = 60
+VOLTAGE_SHUTDOWN_SUSTAINED_TIME_S = 30.0
+PARKED_VOLTAGE_CUTOFF_MV = 11.6 * 1e3 # Camper van: the only parked shutdown trigger, protects the starter battery
 
 class PowerMonitoring:
   def __init__(self):
@@ -30,6 +32,7 @@ class PowerMonitoring:
     self.integration_lock = threading.Lock()
     self._saved_power_policy = PowerPolicy()
     self._power_policy_read_at = float("-inf")
+    self.low_voltage_start_time: float | None = None
 
     car_battery_capacity_uWh = self.params.get("CarBatteryCapacity") or 0
 
@@ -114,19 +117,25 @@ class PowerMonitoring:
   # See if we need to shutdown
   def should_shutdown(self, ignition: bool, in_car: bool, offroad_timestamp: float | None, started_seen: bool):
     if offroad_timestamp is None:
+      self.low_voltage_start_time = None
       return False
 
     now = time.monotonic()
     policy = self._power_policy(now)
-    should_shutdown = False
     offroad_time = (now - offroad_timestamp)
-    voltage_cutoff = policy.cutoff_tenths * 100 if policy.enabled else VBATT_PAUSE_CHARGING * 1e3
-    timeout_s = policy.delay_hours * 3600 if policy.enabled else MAX_TIME_OFFROAD_S
-    low_voltage_shutdown = (self.car_voltage_mV < voltage_cutoff and
-                            offroad_time > VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S)
-    should_shutdown |= offroad_time > timeout_s
-    should_shutdown |= low_voltage_shutdown
-    should_shutdown |= (self.car_battery_capacity_uWh <= 0)
+
+    # Stay on while parked: no timeout and no battery-capacity estimate, unless the
+    # driver opts in to the parked-power settings. Debounced so a short dip is ignored.
+    voltage_cutoff = policy.cutoff_tenths * 100 if policy.enabled else PARKED_VOLTAGE_CUTOFF_MV
+    if self.car_voltage_mV <= voltage_cutoff and offroad_time > VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S:
+      if self.low_voltage_start_time is None:
+        self.low_voltage_start_time = now
+      should_shutdown = now - self.low_voltage_start_time >= VOLTAGE_SHUTDOWN_SUSTAINED_TIME_S
+    else:
+      self.low_voltage_start_time = None
+      should_shutdown = False
+    if policy.enabled:
+      should_shutdown |= offroad_time > policy.delay_hours * 3600
     should_shutdown &= not ignition
     should_shutdown &= (not self.params.get_bool("DisablePowerDown"))
     should_shutdown &= in_car
