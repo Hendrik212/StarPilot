@@ -204,7 +204,7 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
     selector_recovered = False
     startup_brake_tick = None
     startup_brake_ticks = 27
-    slow_eps_ticks = 0
+    slow_eps_ticks = slow_since = 0
     state = structs.CarState()
     for tick in range(120 if slowdown is None else 260):
       now = 10_000_000_000 + tick * 10_000_000
@@ -232,8 +232,9 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
       slow_steering = slowdown is not None and 45 <= tick < slowdown.steering_until
       if slowdown is not None:
         # Below the steering minimum the rack rejects the stale request for a moment.
-        brake = 40 <= tick < slowdown.brake_until
-        if tick > 20 and slowdown.eps_status and state.vEgo <= slowdown.eps_below and slow_eps_ticks < slowdown.eps_ticks:
+        brake = 40 <= tick < slowdown.brake_until or slowdown.brake_again[0] <= tick < slowdown.brake_again[1]
+        slow_since = 0 if state.vEgo > slowdown.eps_below else slow_since + 1
+        if tick > 20 and slowdown.eps_status and slow_since > slowdown.eps_delay and slow_eps_ticks < slowdown.eps_ticks:
           slow_eps, slow_eps_ticks = True, slow_eps_ticks + 1
       if route2c_start:
         reverse = 20 <= tick < 35 or 85 <= tick < 95
@@ -250,7 +251,7 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
 
       ordinary = engage_on_set and 21 <= tick < (55 if cruise_cancel else 65)
       if slowdown is not None:
-        ordinary = 21 <= tick < 41 if slowdown.cruise_before else False
+        ordinary = 21 <= tick < slowdown.cruise_until if slowdown.cruise_before else False
         ordinary |= slowdown.cruise_after is not None and tick >= slowdown.cruise_after
       startup_steering = (route2c_start and 30 <= tick < 40) or (startup_pcm_refresh and 33 <= tick < 39)
       traction_override = (esc_case in ('active_override', 'active_override_fault') and 42 <= tick < 51 or

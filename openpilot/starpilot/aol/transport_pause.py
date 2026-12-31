@@ -1313,6 +1313,8 @@ class TransportPauseFeedback(HondaTransportPause):
         return True
       if brand == 'volkswagen' and current and continuity:
         from openpilot.starpilot.car.volkswagen.aol import retain_braked_eps_pause, retain_eps_recovery
+        # The pause below the steering minimum clears lateral_inventory, often before the rack reports its rejection.
+        self.volkswagen_pause_inventory = self.lateral_inventory or self.volkswagen_pause_inventory
         if (retain_eps_recovery(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session) or
             retain_braked_eps_pause(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session)):
           self.sequence, self.signature = int(axis.sequence), signature

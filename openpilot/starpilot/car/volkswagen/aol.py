@@ -504,7 +504,7 @@ def retain_eps_recovery(feedback, sm, cp, state, axis, now_ns, *, latched, produ
 
 
 def retain_braked_eps_pause(feedback, sm, cp, cs, axis, now_ns, *, latched, producer):
-  """Crafter: braking, mostly through the steering minimum, makes the rack reject HCA for up to a few seconds.
+  """Crafter: slowing through the steering minimum, braked or not, makes the rack reject HCA for up to a few seconds.
 
   Keeps the already armed lateral-only intent through that pause. It grants no axis: the host
   request and Panda permission stay withdrawn until the rack is ready above the minimum again.
@@ -521,7 +521,7 @@ def retain_braked_eps_pause(feedback, sm, cp, cs, axis, now_ns, *, latched, prod
         cs.vehicleSensorsInvalid or cs.steeringDisengage or cs.doorOpen or cs.seatbeltUnlatched or
         cs.gearShifter not in (gears.drive, gears.sport, gears.eco, gears.manumatic) or
         feedback.failed or feedback.paused or feedback.pending_event or feedback.retention_started_ns or
-        not feedback.lateral_inventory and not feedback.volkswagen_pause_inventory or
+        not feedback.volkswagen_pause_inventory or
         not feedback.session or axis.sessionId != feedback.session or axis.faultSessionId != axis.sessionId or
         axis.faultReason != 'none' or axis.desiredLongitudinal or axis.longitudinalActive or
         # The host withdraws one cycle after Card sees the rejection; never bridge a request that stays on.
@@ -541,12 +541,8 @@ def retain_braked_eps_pause(feedback, sm, cp, cs, axis, now_ns, *, latched, prod
       return False
     native = _configured_transport_native(sm, cp, feedback.session, now_ns,
                                           require_longitudinal=False, allow_restricted_lateral=True)
-    inventory = feedback.lateral_inventory or feedback.volkswagen_pause_inventory
-    if (native is None or not native.pandaInventory or native.requestedLongitudinal or native.longitudinalAllowed or
-        (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) != inventory):
-      return False
-    feedback.volkswagen_pause_inventory = inventory
-    return True
+    return bool(native is not None and native.pandaInventory and not native.requestedLongitudinal and not native.longitudinalAllowed and
+      (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) == feedback.volkswagen_pause_inventory)
   except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
     return False
 
