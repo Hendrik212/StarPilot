@@ -76,7 +76,7 @@ from openpilot.starpilot.lateral.torque_runtime import TorqueHost, runtime_enabl
 from openpilot.starpilot.feature_capabilities import lateral_supported
 from openpilot.starpilot.lateral.controller_selection import ControllerMode, learning_allowed, read_selection
 from openpilot.starpilot.lateral.gain_runtime import create_gain_owner
-from openpilot.starpilot.lateral.crafter_live_tune import create_live_kp
+from openpilot.starpilot.lateral.crafter_live_tune import create_live_kp, create_live_push
 from openpilot.starpilot.flm.global_runtime import GlobalRuntime
 from openpilot.starpilot.flm.evidence_hooks import control_message
 from openpilot.starpilot.flm.application_wire import write_application
@@ -313,6 +313,7 @@ class Controls:
     )
     self.lateral_gain_owner = create_gain_owner(self.params, self.CP, self.LaC)
     self.crafter_live_kp = create_live_kp(self.CP, self.LaC, DT_CTRL)
+    self.crafter_live_push = create_live_push(self.CP, self.LaC, DT_CTRL)
     if isinstance(self.LaC, LatControlTorque):
       # Only the actual startup owner reads configuration; replay clones stay pure.
       if manual_effects is not None and (manual_effects.profile.context[1] != str(self.LaC.controller_mode) or
@@ -463,6 +464,8 @@ class Controls:
       self.lateral_gain_owner.refresh()
     if getattr(self, 'crafter_live_kp', None) is not None:
       self.crafter_live_kp.update()
+    if getattr(self, 'crafter_live_push', None) is not None:
+      self.crafter_live_push.update(CS.vEgo)
 
     # Update VehicleModel
     lp = self.sm['vehicleParameters']
@@ -1375,6 +1378,8 @@ def main():
     preferences.start()
   if controls.crafter_live_kp is not None:
     controls.crafter_live_kp.live.start()
+  if controls.crafter_live_push is not None:
+    controls.crafter_live_push.live.start()
   try:
     controls.run()
   finally:

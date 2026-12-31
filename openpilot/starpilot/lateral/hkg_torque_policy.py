@@ -41,6 +41,7 @@ def supported_torque_cp(cp, vehicles):
 
 class HKGShapedTorquePolicy:
   FACTOR_MULT = 1.0
+  friction_push = 0.0  # extra friction preview without the center deadzone, only set by crafter_live_tune
 
   def __init__(self, parent, cp):
     if not self.supported_cp(cp):
@@ -137,7 +138,7 @@ class HKGShapedTorquePolicy:
     friction_jerk = math.copysign(max(abs(jerk) - jerk_deadzone, 0.0), jerk)
     ff, threshold = auto_stages.apply_stages(parent, cs, setpoint, jerk, ff, threshold,
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
-    selected_friction = friction_scale * parent.friction(error + JERK_GAIN * friction_jerk, deadzone, threshold, cs, setpoint)
+    selected_friction = friction_scale * parent.friction(error + JERK_GAIN * friction_jerk + self.friction_push * jerk, deadzone, threshold, cs, setpoint)
     ff += auto_stages.apply_selected_friction(parent, cs, setpoint, float(selected_friction),
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
     if cs.vEgo < self.low_speed_reset_threshold:

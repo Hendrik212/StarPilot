@@ -1,11 +1,13 @@
-"""Two Crafter steering values that can be changed while driving: model lookahead and proportional gain.
+"""Three Crafter steering values that can be changed while driving: model lookahead, proportional gain and friction push.
 
-Both default to "off", which is exactly the stock behaviour. They live in one small JSON file instead of
+All default to "off", which is exactly the stock behaviour. They live in one small JSON file instead of
 Params, so no params library rebuild is needed; crafter_probe.py writes it (whitelist, change log, undo).
 
 model_lookahead: seconds added to the delay modeld gives the driving model, NOT to controlsd's lateralDelay
 (SteeringDelayPreferences moves both, and in the Ioniq replay sim the two halves cancelled). Highway only.
 kp: proportional gain of the torque controller; None keeps the gain the controller started with.
+push: how strongly the friction compensation follows changes of the planned path. The Crafter's steering sticks, and the
+stock center-chatter deadzone hides nearly every plan change on straights. Never exceeds the learned friction. Highway only.
 """
 
 from dataclasses import dataclass
@@ -25,15 +27,18 @@ READ_INTERVAL = 1.0  # s
 # The van plans with 0.6 s but answers after 0.9-1.0 s (measured 31 Dec 2026), so 0.3 brings the model close to that.
 LOOKAHEAD_RANGE = (0.0, 0.3)
 LOOKAHEAD_RATE = 0.05  # s per s
-LOOKAHEAD_SPEED_BP = (16.7, 20.0)  # m/s, off below 60 km/h, full above 72 km/h
+HIGHWAY_SPEED_BP = (16.7, 20.0)  # m/s, off below 60 km/h, full above 72 km/h
 KP_RANGE = (0.45, 0.9)
 KP_RATE = 0.05  # per s
+PUSH_RANGE = (0.0, 0.6)  # stock follows plan changes with 0.22, but only outside its deadzone
+PUSH_RATE = 0.1  # per s
 
 
 @dataclass(frozen=True)
 class CrafterTune:
   model_lookahead: float = 0.0
   kp: float | None = None
+  push: float = 0.0
 
 
 STOCK = CrafterTune()
@@ -55,9 +60,10 @@ def parse(raw: bytes) -> CrafterTune:
     return STOCK
   if type(data) is not dict:
     return STOCK
-  lookahead, kp = data.get("model_lookahead"), data.get("kp")
+  lookahead, kp, push = data.get("model_lookahead"), data.get("kp"), data.get("push")
   return CrafterTune(float(lookahead) if in_range(lookahead, LOOKAHEAD_RANGE) else 0.0,
-                     float(kp) if in_range(kp, KP_RANGE) else None)
+                     float(kp) if in_range(kp, KP_RANGE) else None,
+                     float(push) if in_range(push, PUSH_RANGE) else 0.0)
 
 
 def read(path: str | None = None) -> CrafterTune:
@@ -71,6 +77,11 @@ def read(path: str | None = None) -> CrafterTune:
 
 def _toward(old: float, new: float, step: float) -> float:
   return min(max(new, old - step), old + step)
+
+
+def _highway(v_ego: float) -> float:
+  low, high = HIGHWAY_SPEED_BP
+  return min(max((v_ego - low) / (high - low), 0.0), 1.0)
 
 
 class LiveCrafterTune:
@@ -116,8 +127,7 @@ class ModelLookahead:
   def update(self, v_ego: float) -> float:
     self.applied = _toward(self.applied, self.live.current.model_lookahead, LOOKAHEAD_RATE * self.dt)
     self.live.applied = self.applied
-    low, high = LOOKAHEAD_SPEED_BP
-    return self.applied * min(max((v_ego - low) / (high - low), 0.0), 1.0)
+    return self.applied * _highway(v_ego)
 
 
 class LiveKp:
@@ -138,6 +148,18 @@ class LiveKp:
       self.pid._k_p = [[0.0], [self.applied]]
 
 
+class LivePush:
+  """Lets the friction compensation react to the planned path; does nothing until a value is set."""
+
+  def __init__(self, live: LiveCrafterTune, controller, dt: float):
+    self.live, self.policy, self.dt = live, controller.starpilot_extension.policy, dt
+    self.applied = live.applied = 0.0
+
+  def update(self, v_ego: float) -> None:
+    self.applied = self.live.applied = _toward(self.applied, self.live.current.push, PUSH_RATE * self.dt)
+    self.policy.friction_push = self.applied * _highway(v_ego)
+
+
 def create_model_lookahead(cp, dt: float) -> ModelLookahead | None:
   if not supported(cp) or os.getenv("REPLAY") == "1":
     return None
@@ -149,3 +171,10 @@ def create_live_kp(cp, controller, dt: float) -> LiveKp | None:
   if not supported(cp) or os.getenv("REPLAY") == "1" or getattr(controller, "starpilot_extension", None) is None:
     return None
   return LiveKp(LiveCrafterTune("kp"), controller, dt)
+
+
+def create_live_push(cp, controller, dt: float) -> LivePush | None:
+  """Started like the gain's reader."""
+  if not supported(cp) or os.getenv("REPLAY") == "1" or getattr(controller, "starpilot_extension", None) is None:
+    return None
+  return LivePush(LiveCrafterTune("push"), controller, dt)

@@ -27,7 +27,8 @@ def live(**values):
 
 @pytest.mark.parametrize('raw', [
   b'', b'nope', b'[]', b'null', b'{"kp": "0.7", "model_lookahead": "0.1"}', b'{"kp": NaN, "model_lookahead": Infinity}',
-  b'{"kp": 5, "model_lookahead": 3}', b'{"kp": true, "model_lookahead": true}', b'{"kp": 0.1, "model_lookahead": -0.1}', b'\xff\xfe', b'[' * 900,
+  b'{"kp": 5, "model_lookahead": 3}', b'{"kp": true, "model_lookahead": true}', b'{"kp": 0.1, "model_lookahead": -0.1}',
+  b'{"push": 0.7}', b'{"push": "0.3"}', b'{"push": -0.1}', b'{"push": NaN}', b'\xff\xfe', b'[' * 900,
 ])
 def test_anything_unexpected_is_stock(raw, tmp_path):
   assert tune.parse(raw) == tune.STOCK
@@ -47,9 +48,10 @@ def test_only_the_crafter_gets_live_values(monkeypatch):
   cp, lac = controller()
   assert tune.create_live_kp(cp, lac, DT_CTRL) is not None
   other = interfaces[HONDA.HONDA_CIVIC].get_non_essential_params(HONDA.HONDA_CIVIC)
-  assert tune.create_live_kp(other, lac, DT_CTRL) is None and tune.create_model_lookahead(other, DT_MDL) is None
+  assert tune.create_live_kp(other, lac, DT_CTRL) is None and tune.create_live_push(other, lac, DT_CTRL) is None
+  assert tune.create_model_lookahead(other, DT_MDL) is None
   monkeypatch.setenv('REPLAY', '1')
-  assert tune.create_live_kp(cp, lac, DT_CTRL) is None and tune.create_model_lookahead(cp, DT_MDL) is None
+  assert tune.create_live_kp(cp, lac, DT_CTRL) is None and tune.create_live_push(cp, lac, DT_CTRL) is None and tune.create_model_lookahead(cp, DT_MDL) is None
 
 
 def test_gain_is_untouched_until_set_then_moves_slowly_and_returns():
@@ -93,6 +95,47 @@ def test_lookahead_is_highway_only_and_moves_slowly():
   assert [ahead.update(30.) for _ in range(100)][-1] == 0.
 
 
+def test_push_is_highway_only_moves_slowly_and_returns():
+  _, lac = controller()
+  source = live()
+  push, policy = tune.LivePush(source, lac, DT_CTRL), lac.starpilot_extension.policy
+  push.update(30.)
+  assert policy.friction_push == 0.
+  source.current = tune.CrafterTune(push=.3)
+  values = []
+  for _ in range(400):
+    push.update(30.)
+    values.append(policy.friction_push)
+  assert np.diff([0., *values]).max() <= tune.PUSH_RATE * DT_CTRL + 1e-12 and values[-1] == source.applied == .3
+  push.update(16.)
+  assert policy.friction_push == 0.
+  source.current = tune.STOCK
+  for _ in range(400):
+    push.update(30.)
+  assert policy.friction_push == 0.
+
+
+@pytest.mark.parametrize('direction', [1, -1])
+def test_push_helps_a_small_plan_change_and_never_exceeds_the_friction(direction):
+  from opendbc.car import structs
+  from opendbc.car.vehicle_model import VehicleModel
+  from openpilot.cereal import log
+  def steer(push, change):
+    cp, lac = controller()
+    lac.starpilot_extension.policy.friction_push = push
+    cs, vm = structs.CarState(vEgo=25.), VehicleModel(cp)
+    params = log.VehicleParameters.new_message() if hasattr(log, 'VehicleParameters') else log.LiveParametersData.new_message()
+    plan = direction * change * np.clip((np.arange(200) - 100) / 50, 0, 1) / 25.**2
+    out = [lac.update(True, cs, vm, params, False, curvature, False, .6)[0] for curvature in plan]
+    return -direction * np.array(out), lac.torque_params.friction
+  stock, friction = steer(0., .08)
+  pushed, _ = steer(.4, .08)
+  assert np.array_equal(stock[:100], pushed[:100])
+  assert (pushed - stock)[110:].min() > 0 and (pushed - stock).max() > .02
+  hard, _ = steer(.6, 1.5)
+  assert np.abs(hard - steer(0., 1.5)[0]).max() <= friction + 1e-6
+
+
 def test_reader_picks_up_changes_and_reports(tmp_path, monkeypatch):
   monkeypatch.setattr(tune, 'READ_INTERVAL', .01)
   path, status = tmp_path / 'tune.json', tmp_path / 'applied'
@@ -121,12 +164,13 @@ def store(tmp_path):
 
 def test_set_undo_reset(store):
   names = {n: store.shown(s) for n, s in probe.SETTINGS.items()}
-  assert names == pytest.approx({'lookahead': 0, 'kp': .6, 'strength': 66.667, 'trim': 30, 'smoothing': 0}, abs=.01)
+  assert names == pytest.approx({'lookahead': 0, 'kp': .6, 'push': 0, 'strength': 66.667, 'trim': 30, 'smoothing': 0}, abs=.01)
   assert store.set('lookahead', '0.1') == 'lookahead: 0 -> 0.1 s'
   assert store.set('kp', '0.75') == 'kp: 0.6 -> 0.75'
   assert tune.read(store.tune_path) == tune.CrafterTune(.1, .75)
   assert store.undo() == 'kp: 0.75 -> 0.6  (undone)'
   assert tune.read(store.tune_path) == tune.CrafterTune(.1, None)
+  assert store.set('push', '0.3') == 'push: 0 -> 0.3' and tune.read(store.tune_path) == tune.CrafterTune(.1, None, .3)
   store.set('trim', '32')
   store.set('strength', '50')
   store.set('smoothing', '30')
@@ -139,7 +183,8 @@ def test_set_undo_reset(store):
   assert store.undo() == 'nothing to undo' and store.reset() == 'nothing to reset'
 
 
-@pytest.mark.parametrize('name,value', [('lookahead', '0.31'), ('kp', '0.95'), ('kp', 'nan'), ('trim', 'x'), ('delay', '0.7'),
+@pytest.mark.parametrize('name,value', [('lookahead', '0.31'), ('kp', '0.95'), ('kp', 'nan'), ('push', '0.61'), ('push', '-0.1'), ('trim', 'x'),
+                                        ('delay', '0.7'),
                                         ('LaneCenterOffset', '0.3'), ('strength', '-1'), ('smoothing', 'inf')])
 def test_refused_values_change_nothing(store, name, value):
   assert store.set(name, value).startswith('refused')
@@ -220,8 +265,9 @@ def test_controlsd_steers_the_same_until_a_gain_is_set(tmp_path, monkeypatch):
     cp = interfaces[CAR.VOLKSWAGEN_CRAFTER_MK2].get_non_essential_params(CAR.VOLKSWAGEN_CRAFTER_MK2)
     Params().put('CarParams', cp.to_bytes(), block=True)
     stock, idle, raised = Controls(), Controls(), Controls()
+    assert stock.crafter_live_push is not None
     assert stock.crafter_live_kp is not None
-    stock.crafter_live_kp = None
+    stock.crafter_live_kp = stock.crafter_live_push = None
     raised.crafter_live_kp.live.current = tune.CrafterTune(kp=.9)
     origin, proportional = time.monotonic_ns(), []
     for tick in range(700):

@@ -58,14 +58,15 @@ class Setting:
 SETTINGS = {
   "lookahead": Setting("model_lookahead", *tune.LOOKAHEAD_RANGE, "s", param=False),
   "kp": Setting("kp", *tune.KP_RANGE, "", param=False),
+  "push": Setting("push", *tune.PUSH_RANGE, "", param=False),
   "strength": Setting("LaneCenteringStrength", 40, 100, "%", 100 / 1.5),
   "trim": Setting("LaneCenterOffset", 20, 40, "cm", 100),
   "smoothing": Setting("HighwaySmoothingLevel", 0, 50, "%", -100 / 9, 1000 / 9),
 }
-STOCK = {"model_lookahead": 0.0, "kp": 0.6, "HighwaySmoothingLevel": 10.0}
+STOCK = {"model_lookahead": 0.0, "kp": 0.6, "push": 0.0, "HighwaySmoothingLevel": 10.0}
 
 FIELDS = ("t", "v", "lat", "pressed", "blink", "offset", "width", "p_left", "p_right", "want", "got", "torque", "fault",
-          "lookahead", "kp", "strength", "trim", "smoothing")
+          "lookahead", "kp", "strength", "trim", "smoothing", "push")
 
 
 # --- settings ---------------------------------------------------------------------------------------
@@ -80,7 +81,7 @@ class Store:
       value = self.params.get(setting.key)
       return None if value is None else float(value)
     value = getattr(tune.read(self.tune_path), setting.key)
-    return None if value == 0.0 and setting.key == "model_lookahead" else value
+    return None if value == 0.0 and setting.key in ("model_lookahead", "push") else value
 
   def shown(self, setting: Setting) -> float:
     value = self.read(setting)
@@ -94,7 +95,7 @@ class Store:
         self.params.put(setting.key, float(value), block=True)
       return
     current = tune.read(self.tune_path)
-    data = {"model_lookahead": current.model_lookahead, "kp": current.kp, setting.key: value}
+    data = {"model_lookahead": current.model_lookahead, "kp": current.kp, "push": current.push, setting.key: value}
     temporary = f"{self.tune_path}.tmp"
     with open(temporary, "w") as f:
       json.dump({k: v for k, v in data.items() if v is not None}, f)
@@ -322,7 +323,7 @@ def record() -> None:
   ring, store = Ring(), Store(Params())
   threading.Thread(target=serve, args=(ring, server), daemon=True).start()
   sm = messaging.SubMaster(["modelV2", "carState", "carControl", "controlsState", "carOutput", "deviceMotion"], poll="modelV2")
-  state, state_at, seen, fault = [math.nan] * 5, -10.0, time.monotonic(), False
+  state, state_at, seen, fault = [math.nan] * 6, -10.0, time.monotonic(), False
   while time.monotonic() - seen < IDLE_EXIT_S:
     sm.update(1000)
     now = time.monotonic()
@@ -330,7 +331,7 @@ def record() -> None:
     if now - state_at > 1:
       state_at = now
       shown = {name: store.shown(setting) for name, setting in SETTINGS.items()}
-      for name in ("lookahead", "kp"):
+      for name in ("lookahead", "kp", "push"):
         value = applied(name)
         shown[name] = math.nan if value is None else value
       state = [shown[name] for name in FIELDS[FIELDS.index("lookahead"):]]
