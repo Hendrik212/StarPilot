@@ -139,7 +139,7 @@ def test_set_undo_reset(store):
   assert store.undo() == 'nothing to undo' and store.reset() == 'nothing to reset'
 
 
-@pytest.mark.parametrize('name,value', [('lookahead', '0.3'), ('kp', '0.95'), ('kp', 'nan'), ('trim', 'x'), ('delay', '0.7'),
+@pytest.mark.parametrize('name,value', [('lookahead', '0.31'), ('kp', '0.95'), ('kp', 'nan'), ('trim', 'x'), ('delay', '0.7'),
                                         ('LaneCenterOffset', '0.3'), ('strength', '-1'), ('smoothing', 'inf')])
 def test_refused_values_change_nothing(store, name, value):
   assert store.set(name, value).startswith('refused')

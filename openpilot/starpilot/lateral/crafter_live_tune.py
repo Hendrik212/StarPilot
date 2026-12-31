@@ -22,8 +22,8 @@ APPLIED_PATH = "/dev/shm/crafter_tune_{}"  # what modeld / controlsd really use,
 MAX_BYTES = 1024
 READ_INTERVAL = 1.0  # s
 
-# The van's own delay is already 0.6 s, so 0.2 reaches the total the Ioniq drove well with.
-LOOKAHEAD_RANGE = (0.0, 0.2)
+# The van plans with 0.6 s but answers after 0.9-1.0 s (measured 31 Dec 2026), so 0.3 brings the model close to that.
+LOOKAHEAD_RANGE = (0.0, 0.3)
 LOOKAHEAD_RATE = 0.05  # s per s
 LOOKAHEAD_SPEED_BP = (16.7, 20.0)  # m/s, off below 60 km/h, full above 72 km/h
 KP_RANGE = (0.45, 0.9)
