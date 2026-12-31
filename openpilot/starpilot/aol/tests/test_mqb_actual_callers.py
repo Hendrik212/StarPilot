@@ -9,6 +9,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from unittest import mock
+import numpy as np
 import pytest
 from opendbc.can import CANPacker
 from opendbc.can.dbc import DBC as ParsedDBC
@@ -44,7 +45,7 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
                                                                startup_floor_dip=False, cancel_delivery_delay=0, brake_delivery_delay=0, rushed_start=False,
                                                                heartbeat_after_can=False, brake_in_reverse=False, startup_brake=False,
                                                                startup_pcm_refresh=False, forward_camera=False, esc_case=None, selector_case=None,
-                                                               eps_after_esc=None, stacked_eps_pause=False):
+                                                               eps_after_esc=None, stacked_eps_pause=False, slowdown=None):
   pq = candidate == CAR.VOLKSWAGEN_SHARAN_MK2
   with ExitStack() as cleanup:
     cleanup.enter_context(OpenpilotPrefix())
@@ -203,10 +204,12 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
     selector_recovered = False
     startup_brake_tick = None
     startup_brake_ticks = 27
-    for tick in range(120):
+    slow_eps_ticks = 0
+    state = structs.CarState()
+    for tick in range(120 if slowdown is None else 260):
       now = 10_000_000_000 + tick * 10_000_000
       native.set_timer(1_000_000 + tick * 10_000)
-      update_heartbeat = (parked_boot or main_cycle or creep_start and tick >= 12) and (not delayed_heartbeat or tick % 10 == 1)
+      update_heartbeat = (parked_boot or main_cycle or slowdown is not None or creep_start and tick >= 12) and (not delayed_heartbeat or tick % 10 == 1)
       if update_heartbeat and not heartbeat_after_can:
         native.set_aol_test_heartbeat(bool((require_value(card.aol_card_intent).allowed_latch or request) and tick >= startup_block_until))
       if quiet is not None:
@@ -224,7 +227,14 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
                startup_braking or ((60 if early_brake else 65) <= tick < 75 and not (startup_floor_dip or startup_brake or eps_after_esc is not None)) or
                (brake_held_engagement and tick < 29) or (reverse_boot and not reverse_unbraked and tick < 40) or
                (brake_in_reverse and 91 <= tick < 94) or (selector_case == 'transition_belt' and 44 <= tick < 81))
-      reverse = 85 <= tick < 95 or (reverse_boot and tick < 35)
+      reverse = (85 <= tick < 95 and slowdown is None) or (reverse_boot and tick < 35)
+      slow_eps = False
+      slow_steering = slowdown is not None and 45 <= tick < slowdown.steering_until
+      if slowdown is not None:
+        # Below the steering minimum the rack rejects the stale request for a moment.
+        brake = 40 <= tick < slowdown.brake_until
+        if tick > 20 and slowdown.eps_status and state.vEgo <= slowdown.eps_below and slow_eps_ticks < slowdown.eps_ticks:
+          slow_eps, slow_eps_ticks = True, slow_eps_ticks + 1
       if route2c_start:
         reverse = 20 <= tick < 35 or 85 <= tick < 95
       main_off = main_cycle and main_off_tick <= tick < 50
@@ -239,6 +249,9 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
         raw_selector = 7 if 44 <= tick < 56 or 73 <= tick < 81 else 6 if 56 <= tick < 73 else 8
 
       ordinary = engage_on_set and 21 <= tick < (55 if cruise_cancel else 65)
+      if slowdown is not None:
+        ordinary = 21 <= tick < 41 if slowdown.cruise_before else False
+        ordinary |= slowdown.cruise_after is not None and tick >= slowdown.cruise_after
       startup_steering = (route2c_start and 30 <= tick < 40) or (startup_pcm_refresh and 33 <= tick < 39)
       traction_override = (esc_case in ('active_override', 'active_override_fault') and 42 <= tick < 51 or
                            eps_after_esc is not None and 42 <= tick < 61)
@@ -249,7 +262,7 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
         'ESP_21': {'ESP_Tastung_passiv': int(esc_disabled), 'ESP_Eingriff': int(traction_active)},
         'TSK_06': {'TSK_Status': 0 if main_off else 3 if ordinary and not alpha else 2},
         'LH_EPS_03': {'EPS_HCA_Status': eps_after_esc if eps_after_esc is not None and 54 <= tick < 62 else 3, 'EPS_Lenkmoment':
-          100 if startup_steering or traction_override or (early_brake or cancel_override and cancel_steering) and 52 <= tick <= 61 else 0},
+          100 if slow_steering or startup_steering or traction_override or (early_brake or cancel_override and cancel_steering) and 52 <= tick <= 61 else 0},
         'Motor_20': {'MO_Fahrpedalrohwert_01': 20 if traction_override or cancel_override and 48 <= tick < 65 else 0},
         'Motor_14': {'MO_Fahrer_bremst': int(brake), 'MO_Kuppl_schalter': 0},
         'ESP_05': {'ESP_Fahrer_bremst': int(brake)},
@@ -267,6 +280,17 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
                                             engage_on_set and (tick in (20, 50) if creep_start else tick == 20))},
         'ACC_02': {'ACC_Gesetzte_Zeitluecke': 1},
       }
+      if slowdown is not None:
+        speed = float(np.interp(tick, *slowdown.speed))
+        overrides['ESP_19'] = dict.fromkeys(('ESP_VL_Radgeschw_02', 'ESP_VR_Radgeschw_02', 'ESP_HL_Radgeschw_02', 'ESP_HR_Radgeschw_02'), speed)
+        overrides['Motor_20'] = {'MO_Fahrpedalrohwert_01': 20 if 150 <= tick < slowdown.gas_until else 0}
+        overrides['Airbag_02'] = {'AB_Gurtschloss_FA': 3}
+        if slow_eps:
+          overrides['LH_EPS_03']['EPS_HCA_Status'] = slowdown.eps_status
+        overrides['GRA_ACC_01'].update({button: 1 for button, at in slowdown.buttons if at <= tick < at + 3})
+        if slowdown.main_off is not None and slowdown.main_off <= tick < slowdown.main_on:
+          overrides['TSK_06']['TSK_Status'] = 0
+          overrides['GRA_ACC_01']['GRA_Hauptschalter'] = 0
       if startup_floor_dip and 39 <= tick < 48:
         overrides['ESP_19'] = dict.fromkeys(('ESP_VL_Radgeschw_02', 'ESP_VR_Radgeschw_02',
                                            'ESP_HL_Radgeschw_02', 'ESP_HR_Radgeschw_02'), 0)
@@ -428,6 +452,10 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
             'authority_message': card.pm.messages['starpilotCarState'].as_builder() if 'starpilotCarState' in card.pm.messages else None,
             'companion': 'starpilotCarState' in card.pm.messages,
             'timeout': stalled and startup_stall_mode == 'frozen-timeout'} if startup_stall is not None else {}))
+      if slowdown is not None:
+        slowdown.check(tick, state, command, permission, require_value(card.aol_card_intent), sd, cp)
+        if tick == 259:
+          return
       if selector_case is not None:
         if tick == 43:
           assert command.latActive and permission == 1

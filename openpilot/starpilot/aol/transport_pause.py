@@ -105,6 +105,7 @@ class TransportPauseFeedback(HondaTransportPause):
     self.last_cancel_source_ns = 0
     self.honda_brake_ns = 0
     self.volkswagen_brake_event = None
+    self.volkswagen_pause_inventory = None
     self.ford_cancel = None
     self.honda_cancel_ns = 0
     self.gm_withdrawal_ns = 0
@@ -1115,6 +1116,7 @@ class TransportPauseFeedback(HondaTransportPause):
         self.honda_eps_intent = self.honda_eps_grant = None
         self.ordinary_warning_retained = False
         self.ordinary_brake_proof = None
+        self.volkswagen_pause_inventory = None
         self.volkswagen_brake_event = None
         self.ford_cancel = None
         self.ordinary_warning_pending_baseline = None
@@ -1310,8 +1312,9 @@ class TransportPauseFeedback(HondaTransportPause):
         self.failed = True
         return True
       if brand == 'volkswagen' and current and continuity:
-        from openpilot.starpilot.car.volkswagen.aol import retain_eps_recovery
-        if retain_eps_recovery(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session):
+        from openpilot.starpilot.car.volkswagen.aol import retain_braked_eps_pause, retain_eps_recovery
+        if (retain_eps_recovery(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session) or
+            retain_braked_eps_pause(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session)):
           self.sequence, self.signature = int(axis.sequence), signature
           return False
       if self.volkswagen_brake_event is not None and (

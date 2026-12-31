@@ -1,4 +1,5 @@
 from opendbc.car import structs
+from opendbc.car.volkswagen.values import CAR
 from opendbc.car.volkswagen.stock_aol import qualified as stock_qualified, safety_config as aol_safety_config, AOL_WORD, MANUAL_WORD, DIRECT_WORD, AOL_WORDS
 from opendbc.car.volkswagen.long_aol import qualified as long_qualified, WORDS as LONG_WORDS
 from opendbc.car.volkswagen.meb_modes import qualified as meb_qualified, profile_word as meb_word, base_word as meb_base_word, AOL_WORDS as MEB_WORDS
@@ -404,12 +405,28 @@ class DmLatchedCardIntent(VolkswagenStockCardIntent):
   def update(self, CS, **kwargs):
     armed = self.allowed_latch
     super().update(CS, **kwargs)
+    self._arm_main_below_minimum(CS)
     if self.dm_demand:
       self.dm_rearm_required |= armed or self.allowed_latch or bool(kwargs.get('standard_enabled'))
     elif CS.canValid and not CS.canTimeout and not CS.cruiseState.available:
       self.dm_rearm_required = False
     if self.dm_rearm_required:
       self._withdraw_for_dm()
+
+  def _arm_main_below_minimum(self, CS):
+    """Keep a MAIN press made below the steering minimum, so its Panda grant survives a cruise SET before the minimum.
+
+    Output stays blocked below the minimum by the ordinary steering gate.
+    """
+    if (self.main_startup_pending and self.main_neutral and not self.allowed_latch and not self._fault_inhibit and
+        self.settings.enabled and stock_qualified(self.cp, marked_only=True) and CS.canValid and not CS.canTimeout and
+        CS.cruiseState.available and 0.3 < abs(CS.vEgo) <= self.cp.minSteerSpeed and not CS.standstill and
+        not CS.brakePressed and not CS.regenBraking and not CS.steerFaultTemporary and not CS.steerFaultPermanent and
+        not CS.accFaulted and not CS.buttonEvents and
+        CS.gearShifter in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.sport,
+                           structs.CarState.GearShifter.eco, structs.CarState.GearShifter.manumatic)):
+      self.allowed_latch = True
+      self.main_startup_pending = self.main_neutral = False
 
   def _withdraw_for_dm(self):
     self._record_latch_clear('driver_monitoring')
@@ -482,6 +499,54 @@ def retain_eps_recovery(feedback, sm, cp, state, axis, now_ns, *, latched, produ
       feedback.lateral_native_ns <= native.observedMonoTime <= last and
       not native.lateralAllowed and not native.requestedLongitudinal and not native.longitudinalAllowed and
       (native.pandaSerial, tuple(p.hardwareSerial for p in native.pandaInventory)) == feedback.lateral_inventory)
+  except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
+    return False
+
+
+def retain_braked_eps_pause(feedback, sm, cp, cs, axis, now_ns, *, latched, producer):
+  """Crafter: braking, mostly through the steering minimum, makes the rack reject HCA for up to a few seconds.
+
+  Keeps the already armed lateral-only intent through that pause. It grants no axis: the host
+  request and Panda permission stay withdrawn until the rack is ready above the minimum again.
+  """
+  from openpilot.cereal import log
+  from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS
+  from openpilot.starpilot.aol.transport_pause import _configured_transport_native
+  try:
+    name = log.OnroadEvent.EventName
+    gears = structs.CarState.GearShifter
+    if (cp.carFingerprint != CAR.VOLKSWAGEN_CRAFTER_MK2 or not stock_qualified(cp, marked_only=True) or
+        not latched or not cs.steerFaultTemporary or cs.steerFaultPermanent or
+        not cs.canValid or cs.canTimeout or not cs.cruiseState.available or cs.accFaulted or
+        cs.vehicleSensorsInvalid or cs.steeringDisengage or cs.doorOpen or cs.seatbeltUnlatched or
+        cs.gearShifter not in (gears.drive, gears.sport, gears.eco, gears.manumatic) or
+        feedback.failed or feedback.paused or feedback.pending_event or feedback.retention_started_ns or
+        not feedback.lateral_inventory and not feedback.volkswagen_pause_inventory or
+        not feedback.session or axis.sessionId != feedback.session or axis.faultSessionId != axis.sessionId or
+        axis.faultReason != 'none' or axis.desiredLongitudinal or axis.longitudinalActive or
+        # The host withdraws one cycle after Card sees the rejection; never bridge a request that stays on.
+        (axis.desiredLateral or axis.lateralActive) and not 0 <= now_ns - feedback.lateral_source_ns <= AXIS_MAX_AGE_NS or
+        not producer or axis.intentProducerSessionId != producer or feedback.signature is None or
+        feedback.signature[14:16] != (producer, int(axis.intentIntegrityEpoch)) or
+        not 0 < axis.sourceCarStateMonoTime <= axis.observedMonoTime <= now_ns or
+        now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS):
+      return False
+    event_ns = int(sm.logMonoTime['onroadEvents'])
+    if (not sm.seen['onroadEvents'] or not sm.valid['onroadEvents'] or not sm.alive['onroadEvents'] or
+        not 0 < event_ns <= now_ns or now_ns - event_ns > 1_500_000_000 or
+        any(event.immediateDisable or
+            event.softDisable and event.name not in (name.steerTempUnavailable, name.steerTempUnavailableSilent) or
+            event.userDisable and event.name not in (name.pedalPressed, name.pcmDisable, name.buttonCancel)
+            for event in sm['onroadEvents'])):
+      return False
+    native = _configured_transport_native(sm, cp, feedback.session, now_ns,
+                                          require_longitudinal=False, allow_restricted_lateral=True)
+    inventory = feedback.lateral_inventory or feedback.volkswagen_pause_inventory
+    if (native is None or not native.pandaInventory or native.requestedLongitudinal or native.longitudinalAllowed or
+        (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) != inventory):
+      return False
+    feedback.volkswagen_pause_inventory = inventory
+    return True
   except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
     return False
 
