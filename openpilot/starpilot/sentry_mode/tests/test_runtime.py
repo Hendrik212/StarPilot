@@ -38,6 +38,7 @@ class Messages:
     self.recv_time = dict.fromkeys(names, 0.0)
     self.sock = {}
     self.voltage = 12_500
+    self.capacity = 1_000_000
 
   def __getitem__(self, name):
     return self.messages[name]
@@ -51,7 +52,7 @@ class Messages:
       self.recv_time[name] = (now - 10_000_000) / 1e9
       self.logMonoTime[name] = now - 10_000_000 if name in ("deviceState", "accelerometer") else self.clock.boot() - 10_000_000
       self.updated[name] = True
-    self.messages["deviceState"] = NS(started=False, carBatteryCapacityUwh=1_000_000)
+    self.messages["deviceState"] = NS(started=False, carBatteryCapacityUwh=self.capacity)
     self.messages["pandaStates"] = [NS(ignitionLine=False, ignitionCan=False, pandaType="uno")]
     self.messages["peripheralState"] = NS(pandaType="uno", voltage=self.voltage)
     # A real Cap'n Proto event is serialized and decoded before projection.
@@ -113,6 +114,12 @@ class TestRuntime(unittest.TestCase):
     self.assertEqual(self.runtime.tick().state, "sensor_unavailable")
     self.assertIsNone(self.runtime.policy.arm_started)
     self.assertEqual(self.events, [])
+
+  def test_empty_capacity_estimate_does_not_disarm(self):
+    self.messages.capacity = 0
+    self.assertEqual(self.tick().state, "arming")
+    self.messages.voltage = self.cutoff * 100
+    self.assertEqual(self.tick().state, "low_voltage")
 
   def test_low_battery_warns_once_after_holding_near_cutoff_and_rearms_after_recovery(self):
     warnings = []

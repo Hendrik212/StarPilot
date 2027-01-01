@@ -128,8 +128,8 @@ class SentryRuntime:
                       str(peripheral.pandaType) != "unknown"
       self.power = (round(int(peripheral.voltage) / 100) if voltage_fresh else None,
                     cutoff_mv // 100 if power_saved.readable and power_saved.valid else None)
-      voltage_ok = (power_saved.readable and power_saved.valid and voltage_fresh and int(peripheral.voltage) > cutoff_mv and
-                    int(sm["deviceState"].carBatteryCapacityUwh) > 0)
+      # Camper van: parked shutdown ignores the 30 Wh capacity estimate, which runs out within a day, so this does too.
+      voltage_ok = power_saved.readable and power_saved.valid and voltage_fresh and int(peripheral.voltage) > cutoff_mv
       return bool(manager_offroad and not sm["deviceState"].started), ignition_off, bool(voltage_ok), device_fresh, now_ns
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError, RuntimeError):
       return bool(manager_offroad), False, False, False, now_ns
